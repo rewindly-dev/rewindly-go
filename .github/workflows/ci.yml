@@ -1,0 +1,166 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  actionlint:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -color
+
+  test:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ["1.25", "1.26", "1.27"]
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version: ${{ matrix.go }}
+
+      - name: Build
+        run: go build -v ./...
+
+      - name: Test
+        run: go test -coverprofile=coverage.out ./...
+
+      - name: Check driver-independent client
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go build ./...
+          go test -count=1 ./...
+          external_deps=$(go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' .)
+          test "$external_deps" = "github.com/rewindly-dev/rewindly-go"
+
+      - name: Build and test nested example module
+        working-directory: example
+        run: |
+          go build ./...
+          go test -count=1 ./...
+
+      - name: Report coverage
+        if: matrix.go == '1.27'
+        uses: k1LoW/octocov-action@v1.5.2
+        with:
+          version: v0.83.5
+
+  integration:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ["1.25", "1.26", "1.27"]
+
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_ROOT_HOST: "%"
+          MYSQL_DATABASE: rewindly_test
+          MYSQL_USER: rewindly
+          MYSQL_PASSWORD: rewindly
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: rewindly_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Check out core integration dependency
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: rewindly-dev/rewindly-core
+          path: .integration/rewindly-core
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version: ${{ matrix.go }}
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+
+      - name: Build rewindlyd
+        run: cargo build --release --locked --manifest-path .integration/rewindly-core/Cargo.toml
+
+      - name: Run database integrations
+        run: go test -race -count=1 -run 'Test(MySQLDatabaseSQL|PostgreSQLDatabaseSQL|PostgreSQLConcurrentSessions|SQLite.*)Integration$' ./...
+        env:
+          REWINDLYD_PATH: ${{ github.workspace }}/.integration/rewindly-core/target/release/rewindlyd
+          REWINDLY_GO_TEST_MYSQL: "1"
+          REWINDLY_TEST_MYSQL_HOST: 127.0.0.1
+          REWINDLY_TEST_MYSQL_PORT: "3306"
+          REWINDLY_TEST_MYSQL_USER: rewindly
+          REWINDLY_TEST_MYSQL_PASSWORD: rewindly
+          REWINDLY_GO_TEST_POSTGRES: "1"
+          REWINDLY_TEST_POSTGRES_HOST: 127.0.0.1
+          REWINDLY_TEST_POSTGRES_PORT: "5432"
+          REWINDLY_TEST_POSTGRES_USER: postgres
+          REWINDLY_TEST_POSTGRES_PASSWORD: postgres
+          REWINDLY_GO_TEST_SQLITE: "1"
+
+      - name: Run nested example database test
+        working-directory: example
+        run: go test -race -count=1 ./...
+        env:
+          REWINDLYD_PATH: ${{ github.workspace }}/.integration/rewindly-core/target/release/rewindlyd
+          REWINDLY_GO_TEST_EXAMPLE: "1"
+          REWINDLY_TEST_MYSQL_HOST: 127.0.0.1
+          REWINDLY_TEST_MYSQL_PORT: "3306"
+          REWINDLY_TEST_MYSQL_USER: root
+          REWINDLY_TEST_MYSQL_PASSWORD: root
+
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: golangci-lint
+        uses: reviewdog/action-golangci-lint@v2.10.2
+        with:
+          go_version: "1.27"
+          golangci_lint_version: "v2.15.0"
+          reporter: github-pr-review
+
+      - name: Lint nested example module
+        working-directory: example
+        run: go tool -modfile=../golangci-lint.mod golangci-lint run --config=../.golangci.yml
