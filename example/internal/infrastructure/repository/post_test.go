@@ -1,0 +1,136 @@
+package repository_test
+
+import (
+	"database/sql"
+	"errors"
+	"testing"
+
+	"github.com/rewindly-dev/rewindly-go/example/internal/domain/model"
+	"github.com/rewindly-dev/rewindly-go/example/internal/infrastructure/repository"
+)
+
+func TestRewindlyRepository(t *testing.T) {
+	env := newTestEnvironment(t)
+	posts := repository.NewPostRepository(env.database)
+
+	// One session belongs to one test boundary at a time. These subtests are
+	// serial; each t.Run returns only after TrackTest's cleanup has run.
+	t.Run("read fixtures", func(t *testing.T) {
+		if err := env.session.TrackTest(t); err != nil {
+			t.Fatal(err)
+		}
+		post, err := posts.Find(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := (model.Post{ID: 1, Title: "A fixture post"}); post != want {
+			t.Fatalf("Find(1) = %#v, want %#v", post, want)
+		}
+		if _, err := posts.Find(0); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("Find(0) error = %v, want sql.ErrNoRows", err)
+		}
+	})
+	env.assertBaseline(t)
+
+	t.Run("create and delete disposable rows", func(t *testing.T) {
+		if err := env.session.TrackTest(t); err != nil {
+			t.Fatal(err)
+		}
+		post, err := posts.Create("Created in the test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !post.IsValid() || post.Title != "Created in the test" {
+			t.Fatalf("Create returned %#v", post)
+		}
+		if _, err := posts.Create("Removed automatically by Rewindly"); err != nil {
+			t.Fatal(err)
+		}
+		if err := posts.Delete(post.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := posts.Find(post.ID); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("deleted post error = %v, want sql.ErrNoRows", err)
+		}
+	})
+	env.assertBaseline(t)
+
+	t.Run("real transactions and multiple pooled connections", func(t *testing.T) {
+		if err := env.session.TrackTest(t); err != nil {
+			t.Fatal(err)
+		}
+		committed, err := env.database.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = committed.Rollback() }()
+		if _, err := committed.Exec("INSERT INTO posts (title) VALUES (?)", "Committed"); err != nil {
+			t.Fatal(err)
+		}
+		if err := committed.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		rolledBack, err := env.database.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rolledBack.Rollback() }()
+		if _, err := rolledBack.Exec("INSERT INTO posts (title) VALUES (?)", "Rolled back"); err != nil {
+			t.Fatal(err)
+		}
+		if err := rolledBack.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		first, err := env.database.Conn(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := first.Close(); err != nil {
+				t.Errorf("close first pooled connection: %v", err)
+			}
+		}()
+		second, err := env.database.Conn(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := second.Close(); err != nil {
+				t.Errorf("close second pooled connection: %v", err)
+			}
+		}()
+		for _, conn := range []*sql.Conn{first, second} {
+			if _, err := conn.ExecContext(t.Context(), "INSERT INTO posts (title) VALUES (?)", "Pooled connection"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		actual, err := posts.FindAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(actual) != 5 {
+			t.Fatalf("rows in test = %d, want 2 fixtures + 1 committed + 2 pooled", len(actual))
+		}
+	})
+	env.assertBaseline(t)
+
+	t.Run("restore updated and deleted fixtures", func(t *testing.T) {
+		if err := env.session.TrackTestWithRestore(t, env.restoreFixtures); err != nil {
+			t.Fatal(err)
+		}
+		post, err := posts.Update(1, "Changed fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if post.Title != "Changed fixture" {
+			t.Fatalf("updated post = %#v", post)
+		}
+		if err := posts.Delete(2); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := posts.Create("Also cleaned during fixture restoration"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	env.assertBaseline(t)
+}

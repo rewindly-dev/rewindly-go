@@ -1,0 +1,28 @@
+services:
+  mysql:
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: rewindly_test
+      MYSQL_USER: rewindly
+      MYSQL_PASSWORD: rewindly
+    healthcheck:
+      interval: 10s
+      retries: 10
+      start_period: 40s
+      test: [ "CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -proot --silent" ]
+      timeout: 5s
+    image: mysql:8.4
+    ports:
+      - "127.0.0.1:13316:3306"
+    volumes:
+      - source: docker/mysql/conf.d
+        target: /etc/mysql/conf.d
+        type: bind
+        read_only: true
+      - source: mysql_data
+        target: /var/lib/mysql
+        type: volume
+        volume:
+          nocopy: true
+volumes:
+  mysql_data:
