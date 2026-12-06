@@ -86,7 +86,7 @@ jobs:
         with:
           go-version: "1.24"
 
-      - uses: actions-rust-lang/setup-rust-toolchain@1780873c7b576612439a134613cc4cc74ce5538c # v1.5.2
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v1.5.2
 
       - name: Build rewindlyd
         run: cargo build --release --locked --manifest-path .integration/rewindly-core/Cargo.toml
