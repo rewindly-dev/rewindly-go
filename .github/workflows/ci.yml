@@ -117,7 +117,7 @@ jobs:
         with:
           go-version: ${{ matrix.go }}
 
-      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
 
       - name: Build rewindlyd
         run: cargo build --release --locked --manifest-path .integration/rewindly-core/Cargo.toml
