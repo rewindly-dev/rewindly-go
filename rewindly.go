@@ -185,16 +185,19 @@ func (c *Config) setDefaults() {
 		} else {
 			transport = &http.Transport{Proxy: http.ProxyFromEnvironment}
 		}
+
 		transport.MaxIdleConns = defaultMaxIdlePerHost
 		transport.MaxIdleConnsPerHost = defaultMaxIdlePerHost
 		transport.IdleConnTimeout = defaultKeepAlive
 		transport.DisableCompression = true
+
 		c.HTTPClient = &http.Client{
 			Transport: transport,
 			Timeout:   defaultHTTPTimeout,
 		}
 		c.ownsHTTPClient = true
 	}
+
 	c.ControlPlane = strings.TrimRight(c.ControlPlane, "/")
 }
 
@@ -235,6 +238,7 @@ func (p postEndpoint) request(payload string) (*http.Request, error) {
 	if p.err != nil {
 		return nil, p.err
 	}
+
 	req := p.template.Clone(p.template.Context())
 	if payload != "" {
 		req.Body = io.NopCloser(strings.NewReader(payload))
@@ -242,13 +246,16 @@ func (p postEndpoint) request(payload string) (*http.Request, error) {
 		req.GetBody = func() (io.ReadCloser, error) {
 			return io.NopCloser(strings.NewReader(payload)), nil
 		}
+
 		req.Header.Set("Content-Type", "application/json")
 	}
+
 	return req, nil
 }
 
 func buildSessionEndpoints(config Config) sessionEndpoints {
 	status := fmt.Sprintf("%s/sessions/%d", config.ControlPlane, config.proxyPort())
+
 	return sessionEndpoints{
 		status:    status,
 		setup:     status + "/setup",
@@ -261,6 +268,7 @@ func (s *Session) sessionEndpoints() sessionEndpoints {
 	if s.endpoints.status == "" {
 		return buildSessionEndpoints(s.config)
 	}
+
 	return s.endpoints
 }
 
@@ -313,38 +321,49 @@ func NewSession(config Config) (*Session, error) {
 	if err := validateConfig(config); err != nil {
 		return nil, err
 	}
+
 	config.setDefaults()
 	slots := max(1, config.WorkerSlots)
+	session := &Session{config: config}
+
 	if config.WorkerID > 65535-config.BasePort-(slots-1) {
-		if config.ownsHTTPClient {
-			config.HTTPClient.CloseIdleConnections()
-		}
+		session.closeHTTP()
+
 		if config.DBType == SQLite {
 			return nil, fmt.Errorf("SQLite session ID must not exceed 65535")
 		}
+
 		return nil, fmt.Errorf("proxy port must not exceed 65535")
 	}
-	session := &Session{config: config}
+
+	if err := session.createInAvailableSlot(slots); err != nil {
+		session.closeHTTP()
+		return nil, err
+	}
+
+	session.endpoints = buildSessionEndpoints(session.config)
+	if slots > 1 && session.token == "" {
+		session.closeOnce = sync.OnceValue(session.close)
+	}
+
+	return session, nil
+}
+
+func (s *Session) createInAvailableSlot(slots int) error {
+	firstPort := s.config.proxyPort()
 	var lastConflict error
 	for range slots {
-		conflict, err := session.create()
-		if err == nil {
-			session.endpoints = buildSessionEndpoints(session.config)
-			if slots > 1 && session.token == "" {
-				session.closeOnce = sync.OnceValue(session.close)
-			}
-			return session, nil
+		conflict, err := s.create()
+		if err == nil || !conflict || slots == 1 {
+			return err
 		}
-		if !conflict || slots == 1 {
-			session.closeHTTP()
-			return nil, err
-		}
+
 		lastConflict = err
-		session.config.WorkerID++
+		s.config.WorkerID++
 	}
-	session.closeHTTP()
-	return nil, fmt.Errorf("no available Rewindly worker slots in proxy port range %d-%d: %w",
-		config.proxyPort(), config.proxyPort()+slots-1, lastConflict)
+
+	return fmt.Errorf("no available Rewindly worker slots in proxy port range %d-%d: %w",
+		firstPort, firstPort+slots-1, lastConflict)
 }
 
 func validateConfig(config Config) error {
@@ -366,12 +385,15 @@ func validateConfig(config Config) error {
 	if config.BasePort < 0 || config.BasePort > 65535 {
 		return fmt.Errorf("base port must be between 0 and 65535")
 	}
+
 	if config.DBType == SQLite {
 		if config.WorkerSlots > 1 {
 			return fmt.Errorf("multiple worker slots are only supported for MySQL and PostgreSQL")
 		}
+
 		return validateSQLiteConfig(config)
 	}
+
 	return nil
 }
 
@@ -391,6 +413,7 @@ func (s *Session) create() (conflict bool, err error) {
 	if s.config.DBType == SQLite {
 		payload = sqliteCreateSessionRequest{Port: s.SessionID(), Database: s.config.Database}
 	}
+
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return false, fmt.Errorf("failed to marshal request: %w", err)
@@ -407,12 +430,13 @@ func (s *Session) create() (conflict bool, err error) {
 	defer closeResponseBody(resp.Body)
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return resp.StatusCode == http.StatusConflict, s.parseError(resp, "failed to create session")
+		return resp.StatusCode == http.StatusConflict, parseError(resp, "failed to create session")
 	}
 
 	if s.config.WorkerSlots > 1 {
 		s.token = resp.Header.Get(sessionTokenHeader)
 	}
+
 	return false, nil
 }
 
@@ -426,7 +450,6 @@ func (s *Session) Setup() error {
 
 func (s *Session) setup() error {
 	endpoint := s.sessionEndpoints().setup
-
 	req, err := http.NewRequest(http.MethodPost, endpoint, nil)
 	if err != nil {
 		return fmt.Errorf("failed to create setup request: %w", err)
@@ -439,7 +462,7 @@ func (s *Session) setup() error {
 	defer closeResponseBody(resp.Body)
 
 	if resp.StatusCode != http.StatusNoContent {
-		return s.parseError(resp, "setup failed")
+		return parseError(resp, "setup failed")
 	}
 
 	return nil
@@ -466,8 +489,9 @@ func (s *Session) StartTest(testName string) error {
 	if s.config.DBType == SQLite {
 		wantStatus = http.StatusOK
 	}
+
 	if resp.StatusCode != wantStatus {
-		return s.parseError(resp, "failed to start test")
+		return parseError(resp, "failed to start test")
 	}
 
 	return nil
@@ -485,12 +509,14 @@ func (s *Session) EndTest() (*EndTestResult, error) {
 	if s.config.DBType != SQLite {
 		return s.endTest()
 	}
+
 	var result *EndTestResult
 	err := s.sqliteConnectionBoundary("end test", func() error {
 		var err error
 		result, err = s.endTest()
 		return err
 	})
+
 	return result, err
 }
 
@@ -504,19 +530,21 @@ func (s *Session) endTest() (*EndTestResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cleanup failed: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer closeResponseBody(resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, s.parseError(resp, "cleanup failed")
+		return nil, parseError(resp, "cleanup failed")
 	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read cleanup response: %w", err)
 	}
+
 	if bytes.Equal(body, []byte(`{"restore_tables":[],"restore_all_dependents":false}`)) {
 		return &EndTestResult{RestoreTables: []string{}}, nil
 	}
+
 	var result EndTestResult
 	if err := json.Unmarshal(body, &result); err != nil {
 		return nil, fmt.Errorf("failed to decode cleanup response: %w", err)
@@ -541,30 +569,33 @@ func (s *Session) TrackTestWithRestore(
 	restore func(*EndTestResult) error,
 ) error {
 	t.Helper()
+
 	if err := s.StartTest(t.Name()); err != nil {
 		return err
 	}
 
 	t.Cleanup(func() {
 		t.Helper()
+
 		result, err := s.EndTest()
 		if err != nil {
 			t.Errorf("rewindly cleanup failed: %v", err)
 			return
 		}
+
 		if restore != nil {
 			if err := restore(result); err != nil {
 				t.Errorf("rewindly baseline restore failed: %v", err)
 			}
 		}
 	})
+
 	return nil
 }
 
 // Status returns the current session status.
 func (s *Session) Status() (*SessionState, error) {
 	endpoint := s.sessionEndpoints().status
-
 	resp, err := s.config.HTTPClient.Get(endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get session status: %w", err)
@@ -572,7 +603,7 @@ func (s *Session) Status() (*SessionState, error) {
 	defer closeResponseBody(resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, s.parseError(resp, "failed to get session status")
+		return nil, parseError(resp, "failed to get session status")
 	}
 
 	var state SessionState
@@ -593,6 +624,7 @@ func (s *Session) Close() error {
 	if s.closeOnce != nil {
 		return s.closeOnce()
 	}
+
 	return s.close()
 }
 
@@ -606,11 +638,11 @@ func (s *Session) close() error {
 	}
 
 	endpoint := s.sessionEndpoints().status
-
 	req, err := http.NewRequest(http.MethodDelete, endpoint, nil)
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
 	}
+
 	if s.token != "" {
 		req.Header.Set(sessionTokenHeader, s.token)
 	}
@@ -623,29 +655,34 @@ func (s *Session) close() error {
 	sessionGone := s.token != "" && resp.StatusCode == http.StatusPreconditionFailed
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent && !sessionGone {
 		defer closeResponseBody(resp.Body)
-		return s.parseError(resp, "failed to close session")
+		return parseError(resp, "failed to close session")
 	}
 
 	closeResponseBody(resp.Body)
 	if s.config.DBType == SQLite {
 		s.closeHTTP()
 	}
+
 	return nil
 }
 
-func (s *Session) parseError(resp *http.Response, prefix string) error {
-	body, _ := io.ReadAll(resp.Body)
+func parseError(resp *http.Response, prefix string) error {
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("%s: status %d: read error response: %w", prefix, resp.StatusCode, err)
+	}
+
 	var errResp errorResponse
 	if json.Unmarshal(body, &errResp) == nil && errResp.Error != "" {
 		return fmt.Errorf("%s: %s", prefix, errResp.Error)
 	}
+
 	return fmt.Errorf("%s: status %d", prefix, resp.StatusCode)
 }
 
 func closeResponseBody(body io.ReadCloser) {
-	// Reading to EOF allows net/http to reuse HTTP/1.x keep-alive connections.
-	_, _ = io.Copy(io.Discard, body)
-	_ = body.Close()
+	_, _ = io.Copy(io.Discard, body) //nolint:errcheck // Drain to EOF for HTTP/1.x connection reuse.
+	_ = body.Close()                 //nolint:errcheck // Closing cannot change the completed operation.
 }
 
 func (s *Session) closeHTTP() {
@@ -665,6 +702,7 @@ func (s *Session) ProxyAddr() string {
 	if s.config.DBType == SQLite {
 		return ""
 	}
+
 	return s.config.proxyAddr()
 }
 
@@ -704,6 +742,7 @@ func (s *Session) ConnectionOptions(user, password string) map[string]interface{
 	if s.config.DBType == SQLite {
 		return map[string]interface{}{"database": s.config.Database}
 	}
+
 	return map[string]interface{}{
 		"host":     "127.0.0.1",
 		"port":     s.config.proxyPort(),
@@ -723,6 +762,7 @@ func sanitizeTestName(name string) string {
 	for prefix < len(name) && safeTestNameByte(name[prefix]) {
 		prefix++
 	}
+
 	if prefix == len(name) {
 		return name
 	}
@@ -730,6 +770,7 @@ func sanitizeTestName(name string) string {
 	var result strings.Builder
 	result.Grow(len(name))
 	result.WriteString(name[:prefix])
+
 	for i := prefix; i < len(name); i++ {
 		b := name[i]
 		switch {
@@ -739,5 +780,6 @@ func sanitizeTestName(name string) string {
 			result.WriteByte(b)
 		}
 	}
+
 	return result.String()
 }

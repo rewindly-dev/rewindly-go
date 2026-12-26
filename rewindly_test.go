@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -55,6 +56,7 @@ func TestConfigDefaultsMySQL(t *testing.T) {
 	if !c.ownsHTTPClient {
 		t.Error("expected default HTTPClient to be owned by the session")
 	}
+
 	transport, ok := c.HTTPClient.Transport.(*http.Transport)
 	if !ok {
 		t.Fatalf("expected *http.Transport, got %T", c.HTTPClient.Transport)
@@ -71,6 +73,7 @@ func TestConfigDefaultsMySQL(t *testing.T) {
 	if !transport.DisableCompression {
 		t.Error("expected automatic HTTP compression to be disabled")
 	}
+
 	if c.Passthrough {
 		t.Error("expected passthrough disabled")
 	}
@@ -136,7 +139,9 @@ func TestSessionDSN(t *testing.T) {
 		config := Config{DBType: tt.dbType, Database: tt.database, WorkerID: tt.workerID}
 		config.setDefaults()
 		session := &Session{config: config}
+
 		got := session.DSN(tt.user, tt.password)
+
 		// For PostgreSQL, we need to check the full format
 		if tt.dbType == PostgreSQL {
 			want := "postgres://" + tt.want
@@ -227,6 +232,7 @@ func TestSessionLifecycleReusesHTTPConnectionAndClosesIt(t *testing.T) {
 			closeOnce.Do(func() { close(closed) })
 		}
 	}
+
 	server.Start()
 	t.Cleanup(server.Close)
 
@@ -258,6 +264,7 @@ func TestSessionLifecycleReusesHTTPConnectionAndClosesIt(t *testing.T) {
 	if !request.Passthrough {
 		t.Error("expected passthrough true")
 	}
+
 	if got := newConnections.Load(); got != 1 {
 		t.Errorf("HTTP connections = %d, want 1", got)
 	}
@@ -271,12 +278,15 @@ func TestSessionLifecycleReusesHTTPConnectionAndClosesIt(t *testing.T) {
 
 func exerciseSessionLifecycle(t *testing.T, session *Session) {
 	t.Helper()
+
 	if err := session.Setup(); err != nil {
 		t.Fatalf("Setup() error = %v", err)
 	}
+
 	if err := session.StartTest("TestSessionLifecycle"); err != nil {
 		t.Fatalf("StartTest() error = %v", err)
 	}
+
 	endResult, err := session.EndTest()
 	if err != nil {
 		t.Fatalf("EndTest() error = %v", err)
@@ -284,9 +294,11 @@ func exerciseSessionLifecycle(t *testing.T, session *Session) {
 	if len(endResult.RestoreTables) != 1 || endResult.RestoreTables[0] != "users" {
 		t.Fatalf("EndTest() restore tables = %v, want [users]", endResult.RestoreTables)
 	}
+
 	if _, err := session.Status(); err != nil {
 		t.Fatalf("Status() error = %v", err)
 	}
+
 	if err := session.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
@@ -302,20 +314,21 @@ func sessionLifecycleHandler(t *testing.T, createRequests chan<- createSessionRe
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
+
 			createRequests <- request
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"port":13306,"state":"pending"}`))
+			writeTestResponse(t, w, `{"port":13306,"state":"pending"}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/sessions/13306/setup":
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodPost && r.URL.Path == "/sessions/13306/test":
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"name":"TestSessionLifecycle"}`))
+			writeTestResponse(t, w, `{"name":"TestSessionLifecycle"}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/sessions/13306/test/end":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"restore_tables":["users"],"restore_all_dependents":false}`))
+			writeTestResponse(t, w, `{"restore_tables":["users"],"restore_all_dependents":false}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/sessions/13306":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"port":13306,"state":"connected","tables":[]}`))
+			writeTestResponse(t, w, `{"port":13306,"state":"connected","tables":[]}`)
 		case r.Method == http.MethodDelete && r.URL.Path == "/sessions/13306":
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -336,6 +349,7 @@ func TestCustomHTTPClientIsNotClosed(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(server.Close)
@@ -353,6 +367,7 @@ func TestCustomHTTPClientIsNotClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession() error = %v", err)
 	}
+
 	if err := session.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
@@ -366,16 +381,18 @@ func TestTrackTestRegistersAtomicCleanup(t *testing.T) {
 
 	var methods []string
 	var paths []string
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		methods = append(methods, r.Method)
 		paths = append(paths, r.URL.Path)
+
 		switch r.URL.Path {
 		case "/sessions":
 			w.WriteHeader(http.StatusCreated)
 		case "/sessions/13306/test":
 			w.WriteHeader(http.StatusCreated)
 		case "/sessions/13306/test/end":
-			_, _ = w.Write([]byte(`{"restore_tables":[],"restore_all_dependents":false}`))
+			writeTestResponse(t, w, `{"restore_tables":[],"restore_all_dependents":false}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -397,6 +414,7 @@ func TestTrackTestRegistersAtomicCleanup(t *testing.T) {
 	if len(test.cleanups) != 1 {
 		t.Fatalf("cleanup count = %d, want 1", len(test.cleanups))
 	}
+
 	test.cleanups[0]()
 	if len(test.errors) != 0 {
 		t.Fatalf("cleanup errors = %v", test.errors)
@@ -422,7 +440,7 @@ func TestTrackTestWithRestoreForwardsAtomicMetadata(t *testing.T) {
 		case "/sessions/13306/test":
 			w.WriteHeader(http.StatusCreated)
 		case "/sessions/13306/test/end":
-			_, _ = w.Write([]byte(`{"restore_tables":["profiles"],"restore_all_dependents":true}`))
+			writeTestResponse(t, w, `{"restore_tables":["profiles"],"restore_all_dependents":true}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -445,6 +463,7 @@ func TestTrackTestWithRestoreForwardsAtomicMetadata(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("TrackTestWithRestore() error = %v", err)
 	}
+
 	test.cleanups[0]()
 
 	if len(test.errors) != 0 {
@@ -543,18 +562,7 @@ func TestSessionAPIErrorResponses(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodPost && r.URL.Path == "/sessions" {
-					w.WriteHeader(http.StatusCreated)
-					return
-				}
-				if r.Method == test.method && r.URL.Path == test.path {
-					w.WriteHeader(test.status)
-					_, _ = w.Write([]byte(test.body))
-					return
-				}
-				http.NotFound(w, r)
-			}))
+			server := httptest.NewServer(sessionErrorHandler(t, test.method, test.path, test.status, test.body))
 			t.Cleanup(server.Close)
 
 			session, err := NewSession(Config{
@@ -573,12 +581,43 @@ func TestSessionAPIErrorResponses(t *testing.T) {
 	}
 }
 
+func writeTestResponse(t *testing.T, w http.ResponseWriter, body string) {
+	t.Helper()
+	if _, err := io.WriteString(w, body); err != nil {
+		t.Errorf("write test response: %v", err)
+	}
+}
+
+func TestParseErrorReadFailure(t *testing.T) {
+	resp := &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))}
+	err := parseError(resp, "setup failed")
+	if !errors.Is(err, io.ErrUnexpectedEOF) || !strings.Contains(err.Error(), "setup failed: status 502") {
+		t.Fatalf("parseError = %v, want operation, status and read failure", err)
+	}
+}
+
+func sessionErrorHandler(t *testing.T, method, path string, status int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/sessions" {
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		if r.Method == method && r.URL.Path == path {
+			w.WriteHeader(status)
+			writeTestResponse(t, w, body)
+			return
+		}
+
+		http.NotFound(w, r)
+	}
+}
+
 func TestNewSessionCreateError(t *testing.T) {
 	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusConflict)
-		_, _ = w.Write([]byte(`{"error":"port in use"}`))
+		writeTestResponse(t, w, `{"error":"port in use"}`)
 	}))
 	t.Cleanup(server.Close)
 
@@ -595,21 +634,7 @@ func TestNewSessionWorkerSlots(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/sessions":
-			var req createSessionRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Errorf("decode create request: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			switch req.Port {
-			case 65534:
-				w.WriteHeader(http.StatusConflict)
-			case 65535:
-				w.WriteHeader(http.StatusCreated)
-			default:
-				t.Errorf("unexpected port %d", req.Port)
-				w.WriteHeader(http.StatusBadRequest)
-			}
+			respondToWorkerSlotCreate(t, w, r)
 		case r.Method == http.MethodDelete && r.URL.Path == "/sessions/65535":
 			deletes.Add(1)
 			w.WriteHeader(http.StatusNoContent)
@@ -621,10 +646,12 @@ func TestNewSessionWorkerSlots(t *testing.T) {
 
 	closeSession := func(session *Session) {
 		t.Helper()
+
 		if err := session.Close(); err != nil {
 			t.Errorf("close session: %v", err)
 		}
 	}
+
 	config := Config{
 		DBType: MySQL, ControlPlane: server.URL, Database: "orders",
 		BasePort: 65533, WorkerID: 1, WorkerSlots: 2,
@@ -634,19 +661,44 @@ func TestNewSessionWorkerSlots(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closeSession(session) })
+
 	if got := session.DSN("user", "pass"); got != "user:pass@tcp(127.0.0.1:65535)/orders" {
 		t.Errorf("DSN = %q", got)
 	}
+
 	closeSession(session)
+
 	config.Database = "users"
 	replacement, err := NewSession(config)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closeSession(replacement) })
+
 	closeSession(session)
 	if got := deletes.Load(); got != 1 {
 		t.Errorf("DELETE calls before replacement closes = %d, want 1", got)
+	}
+}
+
+func respondToWorkerSlotCreate(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+
+	var req createSessionRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		t.Errorf("decode create request: %v", err)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	switch req.Port {
+	case 65534:
+		w.WriteHeader(http.StatusConflict)
+	case 65535:
+		w.WriteHeader(http.StatusCreated)
+	default:
+		t.Errorf("unexpected port %d", req.Port)
+		w.WriteHeader(http.StatusBadRequest)
 	}
 }
 
@@ -670,7 +722,7 @@ func TestNewSessionWorkerSlotErrors(t *testing.T) {
 				attempt := calls.Add(1)
 				w.WriteHeader(tc.status)
 				if tc.status == http.StatusConflict && attempt == 2 {
-					_, _ = io.WriteString(w, `{"error":"bind permission denied"}`)
+					writeTestResponse(t, w, `{"error":"bind permission denied"}`)
 				}
 			}))
 			t.Cleanup(server.Close)
@@ -705,6 +757,7 @@ func TestWorkerSlotCloseRetry(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+
 		switch deletes.Add(1) {
 		case 1:
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -720,9 +773,11 @@ func TestWorkerSlotCloseRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if err := session.Close(); err == nil || !strings.Contains(err.Error(), "503") {
 		t.Fatalf("Close() error = %v, want 503", err)
 	}
+
 	for range 2 {
 		if err := session.Close(); err != nil {
 			t.Fatalf("retry Close(): %v", err)
@@ -736,6 +791,7 @@ func TestSessionTransportErrors(t *testing.T) {
 	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("network down")
 	})}
+
 	config := Config{
 		DBType: MySQL, ControlPlane: "http://control.test", Database: "db",
 		BasePort: 13306, HTTPClient: client,
@@ -752,6 +808,7 @@ func TestSessionTransportErrors(t *testing.T) {
 		{"status", func() error { _, err := session.Status(); return err }},
 		{"close", session.Close},
 	}
+
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			err := test.invoke()
@@ -777,6 +834,7 @@ func TestStatusDecodeError(t *testing.T) {
 			Header:     make(http.Header),
 		}, nil
 	})}
+
 	session := &Session{config: Config{
 		ControlPlane: "http://control.test", BasePort: 13306, HTTPClient: client,
 	}}

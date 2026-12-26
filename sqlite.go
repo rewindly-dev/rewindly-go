@@ -37,6 +37,7 @@ func validateSQLiteConfig(config Config) error {
 		len(config.ExceptTables) != 0 || config.Passthrough {
 		return fmt.Errorf("SQLite snapshots do not support upstream, credentials, search_path, except_tables or passthrough")
 	}
+
 	// The daemon validates existence and file identity on its own filesystem.
 	return nil
 }
@@ -45,14 +46,18 @@ func (s *Session) sqliteConnectionBoundary(operation string, perform func() erro
 	if s.config.DBType != SQLite {
 		return perform()
 	}
+
 	if err := s.config.Disconnect(); err != nil {
 		return fmt.Errorf("SQLite disconnect before %s: %w", operation, err)
 	}
+
 	if err := perform(); err != nil {
 		return err
 	}
+
 	if err := s.config.Reconnect(); err != nil {
 		return &ReconnectError{Operation: operation, Err: err}
 	}
+
 	return nil
 }

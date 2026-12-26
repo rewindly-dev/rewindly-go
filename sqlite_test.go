@@ -22,6 +22,7 @@ func TestSQLiteDefaultsAndConnectionOptions(t *testing.T) {
 	if got := SQLite.DefaultProxyPort(); got != 16300 {
 		t.Errorf("DefaultProxyPort() = %d, want session ID 16300", got)
 	}
+
 	config := sqliteUnitConfig(filepath.Join(t.TempDir(), "test database.sqlite3"))
 	config.WorkerID = 7
 	config.setDefaults()
@@ -43,6 +44,7 @@ func TestSQLiteDefaultsAndConnectionOptions(t *testing.T) {
 	if got := session.DSN("", ""); got != config.Database {
 		t.Errorf("DSN() = %q, want unmodified file path %q", got, config.Database)
 	}
+
 	wantOptions := map[string]interface{}{"database": config.Database}
 	if got := session.ConnectionOptions("", ""); !reflect.DeepEqual(got, wantOptions) {
 		t.Errorf("ConnectionOptions() = %#v, want %#v", got, wantOptions)
@@ -72,6 +74,7 @@ func TestSQLiteConfigRejectsUnsupportedOptions(t *testing.T) {
 		{"cached tables", func(c *Config) { c.ExceptTables = map[string]ExceptTableConfig{"users": {Cached: true}} }},
 		{"passthrough", func(c *Config) { c.Passthrough = true }},
 	}
+
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			config := sqliteUnitConfig(path)
@@ -80,6 +83,7 @@ func TestSQLiteConfigRejectsUnsupportedOptions(t *testing.T) {
 				t.Error("invalid SQLite configuration must not reach the control plane")
 				return nil, errors.New("unexpected HTTP request")
 			})}
+
 			if session, err := NewSession(config); err == nil || session != nil {
 				t.Fatalf("NewSession() = %#v, %v, want configuration error", session, err)
 			}
@@ -102,22 +106,27 @@ func TestSQLiteHTTPContractAndHookOrder(t *testing.T) {
 	var events sqliteUnitEvents
 	server := httptest.NewServer(sqliteContractHandler(t, &events, path))
 	t.Cleanup(server.Close)
+
 	config := sqliteUnitConfig(path)
 	config.ControlPlane = server.URL
 	config.WorkerID = 7
 	config.Disconnect = func() error { events.add("disconnect"); return nil }
 	config.Reconnect = func() error { events.add("reconnect"); return nil }
+
 	session, err := NewSession(config)
 	if err != nil {
 		t.Fatalf("NewSession(): %v", err)
 	}
 	t.Cleanup(session.closeHTTP)
+
 	if err := session.Setup(); err != nil {
 		t.Fatalf("Setup(): %v", err)
 	}
+
 	if err := session.StartTest("TestSQLite with spaces"); err != nil {
 		t.Fatalf("StartTest(): %v", err)
 	}
+
 	result, err := session.EndTest()
 	if err != nil || result == nil {
 		t.Fatalf("EndTest() = %#v, %v", result, err)
@@ -125,13 +134,16 @@ func TestSQLiteHTTPContractAndHookOrder(t *testing.T) {
 	if len(result.RestoreTables) != 0 || result.RestoreAllDependents {
 		t.Errorf("SQLite whole-database restore metadata = %#v", result)
 	}
+
 	state, err := session.Status()
 	if err != nil || state.ConnectedConnections != 0 || len(state.Tables) != 0 {
 		t.Fatalf("Status() = %#v, %v", state, err)
 	}
+
 	if err := session.Close(); err != nil {
 		t.Fatalf("Close(): %v", err)
 	}
+
 	events.assert(t, []string{
 		"POST /sessions",
 		"disconnect", "POST /sessions/16307/setup", "reconnect",
@@ -145,20 +157,21 @@ func TestSQLiteHTTPContractAndHookOrder(t *testing.T) {
 func sqliteContractHandler(t *testing.T, events *sqliteUnitEvents, path string) http.HandlerFunc {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		events.add(r.Method + " " + r.URL.Path)
+
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/sessions":
 			assertSQLiteCreateRequest(t, r, path)
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"port":16307,"state":"connected"}`))
+			writeTestResponse(t, w, `{"port":16307,"state":"connected"}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/sessions/16307/setup":
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodPost && r.URL.Path == "/sessions/16307/test":
 			assertSQLiteStartRequest(t, r)
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodPost && r.URL.Path == "/sessions/16307/test/end":
-			_, _ = w.Write([]byte(`{"restore_tables":[],"restore_all_dependents":false}`))
+			writeTestResponse(t, w, `{"restore_tables":[],"restore_all_dependents":false}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/sessions/16307":
-			_, _ = w.Write([]byte(`{"port":16307,"state":"connected","connected_connections":0,"tables":[],"restore_tables":[],"restore_all_dependents":false}`))
+			writeTestResponse(t, w, `{"port":16307,"state":"connected","connected_connections":0,"tables":[],"restore_tables":[],"restore_all_dependents":false}`)
 		case r.Method == http.MethodDelete && r.URL.Path == "/sessions/16307":
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -170,13 +183,16 @@ func sqliteContractHandler(t *testing.T, events *sqliteUnitEvents, path string) 
 
 func assertSQLiteCreateRequest(t *testing.T, r *http.Request, path string) {
 	t.Helper()
+
 	if got := r.Header.Get("Content-Type"); got != "application/json" {
 		t.Errorf("create Content-Type = %q", got)
 	}
+
 	var request map[string]interface{}
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		t.Errorf("create request: %v", err)
 	}
+
 	want := map[string]interface{}{"port": float64(16307), "database": path}
 	if !reflect.DeepEqual(request, want) {
 		t.Errorf("create payload = %#v, want only %#v", request, want)
@@ -185,6 +201,7 @@ func assertSQLiteCreateRequest(t *testing.T, r *http.Request, path string) {
 
 func assertSQLiteStartRequest(t *testing.T, r *http.Request) {
 	t.Helper()
+
 	var request struct {
 		Name string `json:"name"`
 	}
@@ -200,6 +217,7 @@ func TestSQLiteDisconnectFailureStopsHTTPAndReconnect(t *testing.T) {
 	t.Parallel()
 
 	disconnectErr := errors.New("background worker has not stopped")
+
 	for _, operation := range sqliteUnitOperations() {
 		t.Run(operation.name, func(t *testing.T) {
 			var events sqliteUnitEvents
@@ -208,6 +226,7 @@ func TestSQLiteDisconnectFailureStopsHTTPAndReconnect(t *testing.T) {
 				return nil, errors.New("unexpected HTTP")
 			})
 			session.config.Disconnect = func() error { events.add("disconnect"); return disconnectErr }
+
 			if err := operation.invoke(session); !errors.Is(err, disconnectErr) {
 				t.Fatalf("%s() error = %v, want wrapped disconnect error", operation.name, err)
 			}
@@ -227,8 +246,10 @@ func TestSQLiteHTTPFailureKeepsConnectionsClosed(t *testing.T) {
 					if failure == "transport error" {
 						return nil, errors.New("network unavailable")
 					}
+
 					return sqliteUnitResponse(http.StatusConflict, `{"error":"database is locked"}`), nil
 				})
+
 				if err := operation.invoke(session); err == nil {
 					t.Fatalf("%s() succeeded after %s", operation.name, failure)
 				}
@@ -244,22 +265,26 @@ func TestSQLiteEndRetryPreservesActiveTest(t *testing.T) {
 	var events sqliteUnitEvents
 	active := false
 	endAttempts := 0
+
 	session := sqliteUnitSession(&events, func(request *http.Request) (*http.Response, error) {
 		switch request.URL.Path {
 		case "/sessions/16300/test":
 			if active {
 				return sqliteUnitResponse(http.StatusConflict, `{"error":"test already active"}`), nil
 			}
+
 			active = true
 			return sqliteUnitResponse(http.StatusOK, ""), nil
 		case "/sessions/16300/test/end":
 			if !active {
 				t.Error("retry lost active test")
 			}
+
 			endAttempts++
 			if endAttempts == 1 {
 				return sqliteUnitResponse(http.StatusConflict, `{"error":"database is locked"}`), nil
 			}
+
 			active = false
 			return sqliteUnitResponse(http.StatusOK, `{"restore_tables":[],"restore_all_dependents":false}`), nil
 		default:
@@ -267,20 +292,30 @@ func TestSQLiteEndRetryPreservesActiveTest(t *testing.T) {
 			return sqliteUnitResponse(http.StatusNotFound, ""), nil
 		}
 	})
-	if err := session.StartTest("TestRetry"); err != nil {
-		t.Fatal(err)
-	}
-	if result, err := session.EndTest(); err == nil || result != nil || !active {
-		t.Fatalf("failed end = %#v, %v; active = %v", result, err, active)
-	}
-	if result, err := session.EndTest(); err != nil || result == nil || active {
-		t.Fatalf("retried end = %#v, %v; active = %v", result, err, active)
-	}
+
+	assertSQLiteEndRetry(t, session, &active)
+
 	events.assert(t, []string{
 		"POST /sessions/16300/test",
 		"disconnect", "POST /sessions/16300/test/end",
 		"disconnect", "POST /sessions/16300/test/end", "reconnect",
 	})
+}
+
+func assertSQLiteEndRetry(t *testing.T, session *Session, active *bool) {
+	t.Helper()
+
+	if err := session.StartTest("TestRetry"); err != nil {
+		t.Fatal(err)
+	}
+
+	if result, err := session.EndTest(); err == nil || result != nil || !*active {
+		t.Fatalf("failed end = %#v, %v; active = %v", result, err, *active)
+	}
+
+	if result, err := session.EndTest(); err != nil || result == nil || *active {
+		t.Fatalf("retried end = %#v, %v; active = %v", result, err, *active)
+	}
 }
 
 func TestSQLiteMalformedEndResponseRequiresStatusBeforeReconnect(t *testing.T) {
@@ -300,6 +335,7 @@ func TestSQLiteMalformedEndResponseRequiresStatusBeforeReconnect(t *testing.T) {
 			return sqliteUnitResponse(http.StatusNotFound, ""), nil
 		}
 	})
+
 	if result, err := session.EndTest(); result != nil || err == nil || !strings.Contains(err.Error(), "decode") {
 		t.Fatalf("EndTest() = %#v, %v, want response decoding error", result, err)
 	}
@@ -309,6 +345,7 @@ func TestSQLiteMalformedEndResponseRequiresStatusBeforeReconnect(t *testing.T) {
 	if err != nil || state.State != "connected" || state.Test != "" {
 		t.Fatalf("Status() = %#v, %v, want restored session with no active test", state, err)
 	}
+
 	// The caller has established restoration completed. Retry only its opener,
 	// preserving the original daemon operation rather than repeating it.
 	if err := session.config.Reconnect(); err != nil {
@@ -331,10 +368,12 @@ func TestSQLiteCloseFailureRetainsOwnedHTTPClientForRetry(t *testing.T) {
 		if attempts == 1 {
 			return sqliteUnitResponse(http.StatusConflict, `{"error":"database is locked"}`), nil
 		}
+
 		response := sqliteUnitResponse(http.StatusNoContent, "")
 		response.Body = sqliteTrackedResponseBody{response.Body, &events}
 		return response, nil
 	}, onClose: func() { events.add("close idle connections") }}
+
 	config := sqliteUnitConfig("/daemon/test.sqlite3")
 	config.ControlPlane = "http://control.test"
 	config.BasePort = 16300
@@ -343,18 +382,21 @@ func TestSQLiteCloseFailureRetainsOwnedHTTPClientForRetry(t *testing.T) {
 	config.Disconnect = func() error { events.add("disconnect"); return nil }
 	config.Reconnect = func() error { events.add("reconnect"); return nil }
 	session := &Session{config: config}
+
 	if err := session.Close(); err == nil {
 		t.Fatal("first Close() succeeded despite restore failure")
 	}
 	if transport.closeCalls != 0 {
 		t.Errorf("failed deletion closed HTTP client %d times", transport.closeCalls)
 	}
+
 	if err := session.Close(); err != nil {
 		t.Fatalf("retried Close(): %v", err)
 	}
 	if transport.closeCalls != 1 {
 		t.Errorf("successful deletion CloseIdleConnections calls = %d, want 1", transport.closeCalls)
 	}
+
 	events.assert(t, []string{
 		"disconnect", "DELETE /sessions/16300",
 		"disconnect", "DELETE /sessions/16300",
@@ -366,6 +408,7 @@ func TestSQLiteReconnectErrorReportsSuccessfulOperation(t *testing.T) {
 	t.Parallel()
 
 	reconnectErr := errors.New("failed to reopen application database")
+
 	for _, operation := range []string{"setup", "end test"} {
 		t.Run(operation, func(t *testing.T) {
 			var events sqliteUnitEvents
@@ -373,9 +416,11 @@ func TestSQLiteReconnectErrorReportsSuccessfulOperation(t *testing.T) {
 				if operation == "setup" {
 					return sqliteUnitResponse(http.StatusNoContent, ""), nil
 				}
+
 				return sqliteUnitResponse(http.StatusOK, `{"restore_tables":[],"restore_all_dependents":false}`), nil
 			})
 			session.config.Reconnect = func() error { events.add("reconnect"); return reconnectErr }
+
 			var err error
 			var result *EndTestResult
 			if operation == "setup" {
@@ -386,17 +431,24 @@ func TestSQLiteReconnectErrorReportsSuccessfulOperation(t *testing.T) {
 					t.Fatal("successful restore metadata lost after reconnect failure")
 				}
 			}
-			var reconnectFailure *ReconnectError
-			if !errors.As(err, &reconnectFailure) || !errors.Is(err, reconnectErr) {
-				t.Fatalf("error = %T %v, want wrapped *ReconnectError", err, err)
-			}
-			if reconnectFailure.Operation != operation || reconnectFailure.Err != reconnectErr {
-				t.Errorf("ReconnectError = %#v", reconnectFailure)
-			}
-			if !strings.Contains(err.Error(), operation) || !strings.Contains(err.Error(), reconnectErr.Error()) {
-				t.Errorf("ReconnectError.Error() = %q", err.Error())
-			}
+
+			assertSQLiteReconnectError(t, operation, err, reconnectErr)
 		})
+	}
+}
+
+func assertSQLiteReconnectError(t *testing.T, operation string, err, reconnectErr error) {
+	t.Helper()
+
+	var reconnectFailure *ReconnectError
+	if !errors.As(err, &reconnectFailure) || !errors.Is(err, reconnectErr) {
+		t.Fatalf("error = %T %v, want wrapped *ReconnectError", err, err)
+	}
+	if reconnectFailure.Operation != operation || reconnectFailure.Err != reconnectErr {
+		t.Errorf("ReconnectError = %#v", reconnectFailure)
+	}
+	if !strings.Contains(err.Error(), operation) || !strings.Contains(err.Error(), reconnectErr.Error()) {
+		t.Errorf("ReconnectError.Error() = %q", err.Error())
 	}
 }
 
@@ -405,19 +457,8 @@ func TestSQLiteTrackTestReportsRestorationAndReconnectFailures(t *testing.T) {
 
 	for _, failure := range []string{"database is locked", "reconnect failed"} {
 		t.Run(failure, func(t *testing.T) {
-			var events sqliteUnitEvents
-			session := sqliteUnitSession(&events, func(request *http.Request) (*http.Response, error) {
-				if request.URL.Path == "/sessions/16300/test" {
-					return sqliteUnitResponse(http.StatusOK, ""), nil
-				}
-				if failure == "database is locked" {
-					return sqliteUnitResponse(http.StatusConflict, `{"error":"database is locked"}`), nil
-				}
-				return sqliteUnitResponse(http.StatusOK, `{"restore_tables":[],"restore_all_dependents":false}`), nil
-			})
-			if failure == "reconnect failed" {
-				session.config.Reconnect = func() error { events.add("reconnect"); return errors.New(failure) }
-			}
+			session := sqliteCleanupFailureSession(failure)
+
 			test := &fakeTestingT{name: "TestSQLiteCleanup"}
 			if err := session.TrackTest(test); err != nil {
 				t.Fatalf("TrackTest(): %v", err)
@@ -425,12 +466,33 @@ func TestSQLiteTrackTestReportsRestorationAndReconnectFailures(t *testing.T) {
 			if len(test.cleanups) != 1 {
 				t.Fatalf("cleanup count = %d, want 1", len(test.cleanups))
 			}
+
 			test.cleanups[0]()
 			if len(test.errors) != 1 || !strings.Contains(test.errors[0], failure) {
 				t.Errorf("cleanup errors = %v, want %q", test.errors, failure)
 			}
 		})
 	}
+}
+
+func sqliteCleanupFailureSession(failure string) *Session {
+	var events sqliteUnitEvents
+	session := sqliteUnitSession(&events, func(request *http.Request) (*http.Response, error) {
+		if request.URL.Path == "/sessions/16300/test" {
+			return sqliteUnitResponse(http.StatusOK, ""), nil
+		}
+		if failure == "database is locked" {
+			return sqliteUnitResponse(http.StatusConflict, `{"error":"database is locked"}`), nil
+		}
+
+		return sqliteUnitResponse(http.StatusOK, `{"restore_tables":[],"restore_all_dependents":false}`), nil
+	})
+
+	if failure == "reconnect failed" {
+		session.config.Reconnect = func() error { events.add("reconnect"); return errors.New(failure) }
+	}
+
+	return session
 }
 
 func TestWireSessionsDoNotInvokeSQLiteHooks(t *testing.T) {
@@ -452,11 +514,13 @@ func TestWireSessionsDoNotInvokeSQLiteHooks(t *testing.T) {
 				}
 			})
 			session.config.DBType = dbType
+
 			for _, invoke := range []func() error{session.Setup, func() error { return session.StartTest("test") }, func() error { _, err := session.EndTest(); return err }, session.Close} {
 				if err := invoke(); err != nil {
 					t.Fatal(err)
 				}
 			}
+
 			events.assert(t, []string{
 				"POST /sessions/16300/setup", "POST /sessions/16300/test",
 				"POST /sessions/16300/test/end", "DELETE /sessions/16300",
@@ -479,6 +543,7 @@ func sqliteUnitSession(events *sqliteUnitEvents, roundTrip roundTripFunc) *Sessi
 		events.add(request.Method + " " + request.URL.Path)
 		return roundTrip(request)
 	})}
+
 	return &Session{config: config}
 }
 
@@ -510,13 +575,16 @@ type sqliteUnitEvents struct {
 func (e *sqliteUnitEvents) add(value string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+
 	e.values = append(e.values, value)
 }
 
 func (e *sqliteUnitEvents) assert(t *testing.T, want []string) {
 	t.Helper()
+
 	e.mu.Lock()
 	defer e.mu.Unlock()
+
 	if !reflect.DeepEqual(e.values, want) {
 		t.Errorf("lifecycle order = %v, want %v", e.values, want)
 	}
