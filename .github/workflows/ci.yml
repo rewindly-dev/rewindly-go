@@ -5,20 +5,25 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 env:
   GOTOOLCHAIN: local
 
 jobs:
   actionlint:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -color
+      - uses: reviewdog/action-actionlint/dockerless@v1.85.1
+        with:
+          reporter: github-annotations
+          filter_mode: nofilter
+          fail_level: any
 
   test:
     runs-on: ubuntu-24.04
@@ -45,6 +50,10 @@ jobs:
       - name: Test
         run: go test -coverprofile=coverage.out ./...
 
+      - name: Test release installer
+        if: matrix.go == '1.25'
+        run: sh scripts/test-install.sh
+
       - name: Check driver-independent client
         env:
           CGO_ENABLED: "0"
@@ -60,13 +69,27 @@ jobs:
           go build ./...
           go test -count=1 ./...
 
+      - name: Build and verify the Go module archive
+        if: matrix.go == '1.25'
+        run: sh scripts/check-package.sh "$RUNNER_TEMP/rewindly-go.zip"
+
+      - name: Upload the verified Go module archive
+        if: matrix.go == '1.25'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: rewindly-go-${{ github.sha }}
+          path: ${{ runner.temp }}/rewindly-go.zip
+          if-no-files-found: error
+
       - name: Report coverage
-        if: matrix.go == '1.27'
+        if: matrix.go == '1.27' && github.event_name != 'workflow_dispatch'
         uses: k1LoW/octocov-action@v1.5.2
         with:
           version: v0.83.5
 
   integration:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -105,30 +128,45 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7.0.1
-
-      - name: Check out core integration dependency
-        uses: actions/checkout@v7.0.1
         with:
-          repository: rewindly-dev/rewindly-core
-          path: .integration/rewindly-core
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7.1.0
         with:
           go-version: ${{ matrix.go }}
 
-      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+      - name: Install verified rewindlyd
+        run: sh scripts/install-rewindlyd.sh "$RUNNER_TEMP/rewindlyd"
 
-      - name: Build rewindlyd
-        run: cargo build --release --locked --manifest-path .integration/rewindly-core/Cargo.toml
+      - name: Test the packaged quick start
+        if: matrix.go == '1.25'
+        env:
+          REWINDLY_GO_TEST_QUICK_START: "1"
+        run: sh scripts/check-package.sh
+
+      - name: Test direct startup and Ctrl-C without a shell
+        if: matrix.go == '1.25'
+        env:
+          CGO_ENABLED: "0"
+          IMAGE: gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+        run: |
+          go test -c -o "$RUNNER_TEMP/client.test" .
+          docker run --rm --init --network none --read-only \
+            -v "$RUNNER_TEMP/client.test:/client.test:ro" \
+            -v "$RUNNER_TEMP/rewindlyd:/rewindlyd:ro" \
+            -e REWINDLY_GO_TEST_NO_SHELL=1 -e REWINDLYD_PATH=/rewindlyd -e REWINDLY_GO_TEST_SQLITE=1 \
+            "$IMAGE" /client.test -test.v -test.run '^Test(DaemonWithoutShell|SQLiteDaemonInterruptIntegration)$'
 
       - name: Run database integrations
-        run: go test -race -count=1 -run 'Test(MySQLDatabaseSQL|PostgreSQLDatabaseSQL|PostgreSQLConcurrentSessions|SQLite.*)Integration$' ./...
+        run: go test -race -count=1 -run 'Test((MySQL|PostgreSQL)(DatabaseSQL|ConcurrentSessions)|PostgreSQLPool|SQLite.*)Integration$' ./...
         env:
-          REWINDLYD_PATH: ${{ github.workspace }}/.integration/rewindly-core/target/release/rewindlyd
+          REWINDLYD_PATH: ${{ runner.temp }}/rewindlyd
           REWINDLY_GO_TEST_MYSQL: "1"
           REWINDLY_TEST_MYSQL_HOST: 127.0.0.1
           REWINDLY_TEST_MYSQL_PORT: "3306"
+          REWINDLY_TEST_MYSQL_ADMIN_USER: root
+          REWINDLY_TEST_MYSQL_ADMIN_PASSWORD: root
           REWINDLY_TEST_MYSQL_USER: rewindly
           REWINDLY_TEST_MYSQL_PASSWORD: rewindly
           REWINDLY_GO_TEST_POSTGRES: "1"
@@ -142,7 +180,7 @@ jobs:
         working-directory: example
         run: go test -race -count=1 ./...
         env:
-          REWINDLYD_PATH: ${{ github.workspace }}/.integration/rewindly-core/target/release/rewindlyd
+          REWINDLYD_PATH: ${{ runner.temp }}/rewindlyd
           REWINDLY_GO_TEST_EXAMPLE: "1"
           REWINDLY_TEST_MYSQL_HOST: 127.0.0.1
           REWINDLY_TEST_MYSQL_PORT: "3306"

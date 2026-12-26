@@ -3,15 +3,28 @@ version: "2"
 linters:
   default: none
   enable:
+    - asasalint
     - cyclop
+    - durationcheck
     - errcheck
+    - fatcontext
+    - gocognit
     - govet
     - ineffassign
+    - makezero
+    - nilnesserr
+    - rowserrcheck
+    - sqlclosecheck
     - staticcheck
     - unused
+    - wastedassign
   settings:
     cyclop:
       max-complexity: 15
+    errcheck:
+      check-blank: true
+    gocognit:
+      min-complexity: 15
 
 formatters:
   enable:
