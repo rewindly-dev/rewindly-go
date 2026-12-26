@@ -33,14 +33,16 @@ belong in core. Keep fixture restoration in the adapter.
 
 ## Coding style
 
+- Group consecutive conditions that serve the same purpose.
+- Keep closely related statements together, including function calls,
+  immediate error checks, and associated `defer` statements.
+- Keep functions within the configured cyclomatic complexity limit of 15.
 - Prefer the Composed Method pattern. Keep each function or method at one
   level of abstraction so the caller reads as a sequence of steps. Extract
   details into clearly named helpers when doing so makes the flow easier to follow.
 - Separate logical units of work with a single blank line.
-- Keep closely related statements together, including function calls,
-  immediate error checks, and associated `defer` statements.
-- Group consecutive conditions that serve the same purpose.
-- Keep functions within the configured cyclomatic complexity limit of 15.
+- Use alphabetical order by default in code and documentation unless
+  dependencies require a specific order.
 
 ## Verification
 
