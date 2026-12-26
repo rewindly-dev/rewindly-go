@@ -17,7 +17,7 @@ const DefaultBinary = "rewindlyd"
 // DaemonConfig holds configuration for starting the daemon.
 type DaemonConfig struct {
 	// BinaryPath is the path to the rewindlyd binary.
-	// If empty, uses REWINDLYD_PATH env var or "rewindlyd".
+	// If empty, try REWINDLYD_PATH, PATH, then the verified release cache.
 	BinaryPath string
 
 	// HTTPAddr is the address for the HTTP API.
@@ -39,7 +39,7 @@ type DaemonConfig struct {
 
 func (c *DaemonConfig) setDefaults() {
 	if c.BinaryPath == "" {
-		c.BinaryPath = BinaryPath()
+		c.BinaryPath = os.Getenv("REWINDLYD_PATH")
 	}
 	if c.HTTPAddr == "" {
 		c.HTTPAddr = "127.0.0.1:13000"
@@ -63,8 +63,8 @@ type Daemon struct {
 	waitErr error
 }
 
-// BinaryPath returns the path to the rewindlyd binary.
-// Uses REWINDLYD_PATH environment variable if set.
+// BinaryPath returns REWINDLYD_PATH or the default command name.
+// Only Daemon.Start resolves the release cache and downloads missing binaries.
 func BinaryPath() string {
 	if path := os.Getenv("REWINDLYD_PATH"); path != "" {
 		return path
@@ -80,10 +80,16 @@ func NewDaemon(config DaemonConfig) *Daemon {
 	return &Daemon{config: config}
 }
 
-// Start starts the daemon process.
+// Start starts the daemon process. If no local binary is configured or on
+// PATH, it downloads and verifies the pinned release on first use.
 func (d *Daemon) Start() error {
 	if d.Running() {
 		return nil
+	}
+
+	binary, err := d.resolveBinary()
+	if err != nil {
+		return fmt.Errorf("resolve rewindlyd: %w. Set REWINDLYD_PATH to use a local binary", err)
 	}
 
 	// The daemon reports a successful bind on stdout. Its health endpoint
@@ -93,7 +99,7 @@ func (d *Daemon) Start() error {
 		ready:  make(chan struct{}),
 	}
 	d.cmd = exec.Command(
-		d.config.BinaryPath,
+		binary,
 		"--http-addr", d.config.HTTPAddr,
 		"--log-level", d.startupLogFilter(),
 		"--db-type", d.config.DBType,
