@@ -128,6 +128,7 @@ func TestSessionDSN(t *testing.T) {
 		{MySQL, "mydb", 0, "root", "pass", "root:pass@tcp(127.0.0.1:13306)/mydb"},
 		{MySQL, "mydb", 1, "root", "pass", "root:pass@tcp(127.0.0.1:13307)/mydb"},
 		{PostgreSQL, "mydb", 0, "postgres", "pass", "postgres:pass@127.0.0.1:15432/mydb?sslmode=disable"},
+		{PostgreSQL, "db#1", 0, "user@host", "a/b#c%d", "user%40host:a%2Fb%23c%25d@127.0.0.1:15432/db%231?sslmode=disable"},
 		{PostgreSQL, "mydb", 2, "postgres", "pass", "postgres:pass@127.0.0.1:15434/mydb?sslmode=disable"},
 	}
 

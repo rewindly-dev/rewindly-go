@@ -47,6 +47,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -684,8 +685,14 @@ func (s *Session) DSN(user, password string) string {
 	case SQLite:
 		return s.config.Database
 	case PostgreSQL:
-		return fmt.Sprintf("postgres://%s:%s@%s/%s?sslmode=disable",
-			user, password, s.config.proxyAddr(), s.config.Database)
+		dsn := url.URL{
+			Scheme:   "postgres",
+			User:     url.UserPassword(user, password),
+			Host:     s.config.proxyAddr(),
+			Path:     "/" + s.config.Database,
+			RawQuery: "sslmode=disable",
+		}
+		return dsn.String()
 	default:
 		return fmt.Sprintf("%s:%s@tcp(%s)/%s",
 			user, password, s.config.proxyAddr(), s.config.Database)
