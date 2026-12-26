@@ -19,6 +19,7 @@ func NewConfig() (Config, error) {
 	if err != nil || port < 1 || port > 65535 {
 		return Config{}, fmt.Errorf("REWINDLY_TEST_MYSQL_PORT must be between 1 and 65535")
 	}
+
 	return Config{MySQL: MySQL{
 		Database: envOr("REWINDLY_TEST_MYSQL_DATABASE", "rewindly_example_test"),
 		Host:     envOr("REWINDLY_TEST_MYSQL_HOST", "127.0.0.1"),
@@ -44,9 +45,11 @@ func (m MySQL) ToConfig() mysql.Config {
 	config.User = m.User
 	config.Passwd = m.Password
 	config.ParseTime = true
+
 	config.Timeout = 5 * time.Second
 	config.ReadTimeout = 10 * time.Second
 	config.WriteTimeout = 10 * time.Second
+
 	return *config
 }
 
@@ -54,5 +57,6 @@ func envOr(name, fallback string) string {
 	if value := os.Getenv(name); value != "" {
 		return value
 	}
+
 	return fallback
 }

@@ -14,6 +14,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+
 	database, err := repository.OpenDatabase(settings.MySQL.ToConfig())
 	if err != nil {
 		log.Fatal(err)
@@ -23,10 +24,12 @@ func main() {
 			log.Printf("close database: %v", err)
 		}
 	}()
+
 	posts, err := repository.NewPostRepository(database).FindAll()
 	if err != nil {
 		log.Fatal(err)
 	}
+
 	if err := json.NewEncoder(os.Stdout).Encode(posts); err != nil {
 		log.Fatal(err)
 	}

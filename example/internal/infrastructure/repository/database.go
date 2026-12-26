@@ -13,5 +13,6 @@ func OpenDatabase(config mysql.Config) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	return sql.OpenDB(connector), nil
 }

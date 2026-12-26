@@ -17,9 +17,11 @@ func Apply(ctx context.Context, database *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("read migration: %w", err)
 	}
+
 	up, _, _ := strings.Cut(string(data), "-- +goose Down")
 	if _, err := database.ExecContext(ctx, up); err != nil {
 		return fmt.Errorf("apply migration: %w", err)
 	}
+
 	return nil
 }

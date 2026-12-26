@@ -10,11 +10,11 @@ go test -count=1 ./...
 ```
 
 The database test skips unless `REWINDLY_GO_TEST_EXAMPLE=1`. To run the complete
-example with a dedicated local MySQL service and a built `rewindlyd`:
+example, use a dedicated local MySQL service. The first run downloads and
+verifies `rewindlyd` if needed. Set `REWINDLYD_PATH` to use a local build.
 
 ```sh
 docker compose up -d --wait mysql
-REWINDLYD_PATH=/absolute/path/to/rewindlyd \
 REWINDLY_GO_TEST_EXAMPLE=1 \
 REWINDLY_TEST_MYSQL_HOST=127.0.0.1 \
 REWINDLY_TEST_MYSQL_PORT=13316 \
@@ -65,3 +65,27 @@ processes simultaneously, choose distinct `REWINDLY_EXAMPLE_HTTP_ADDR` and
 `REWINDLY_EXAMPLE_PROXY_PORT` values (defaults `127.0.0.1:13110` and `13370`).
 Each process already creates an independent database. CI runs this module's
 build/tests separately and enables the real integration gate.
+
+### Shared workers and t.Parallel
+
+With the MySQL service and environment variables above active, run these
+commands from the example module.
+
+```sh
+go test -v -count=1 -run '^TestParallelPool$' -parallel 4 ./internal/infrastructure/repository
+REWINDLY_WORKERS=2 go test -count=1 -race -parallel 8 ./...
+go test -run '^$' -bench BenchmarkWorker -benchtime=200x -count=3 ./internal/infrastructure/repository
+```
+
+TestParallelPool starts one daemon, runs parallel subtests in two processes,
+then checks reuse in the parent. The first borrower creates a uniquely named
+database, applies migrations and inserts two fixtures. Each test adds one
+post and expects three posts before cleanup. The parent drops only databases
+marked as created during this run.
+
+BenchmarkWorker compares a persistent session with one, two or four callers
+sharing two workers. Each operation inserts and reads one post and cleans up.
+Pool timing includes acquisition, a new driver connection, cleanup and release.
+The separate cold-worker metric averages the first two sequential acquisitions,
+including CREATE DATABASE, migration and fixtures. The ns/op value measures
+elapsed time divided by completed operations across callers.

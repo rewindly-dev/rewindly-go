@@ -2,6 +2,7 @@ package repository
 
 import (
 	"database/sql"
+	"errors"
 
 	"github.com/rewindly-dev/rewindly-go/example/internal/domain/model"
 )
@@ -21,10 +22,12 @@ func (r *PostRepository) Create(title string) (model.Post, error) {
 	if err != nil {
 		return model.NewInvalidPost(), err
 	}
+
 	id, err := result.LastInsertId()
 	if err != nil {
 		return model.NewInvalidPost(), err
 	}
+
 	return r.Find(model.PostID(id))
 }
 
@@ -39,13 +42,18 @@ func (r *PostRepository) Find(id model.PostID) (model.Post, error) {
 	return post, err
 }
 
-func (r *PostRepository) FindAll() ([]model.Post, error) {
+func (r *PostRepository) FindAll() (posts []model.Post, err error) {
 	rows, err := r.database.Query("SELECT id, title FROM posts ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-	posts := make([]model.Post, 0)
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+
+	posts = make([]model.Post, 0)
 	for rows.Next() {
 		var post model.Post
 		if err := rows.Scan(&post.ID, &post.Title); err != nil {
@@ -53,6 +61,7 @@ func (r *PostRepository) FindAll() ([]model.Post, error) {
 		}
 		posts = append(posts, post)
 	}
+
 	return posts, rows.Err()
 }
 
@@ -61,5 +70,6 @@ func (r *PostRepository) Update(id model.PostID, title string) (model.Post, erro
 	if err != nil {
 		return model.NewInvalidPost(), err
 	}
+
 	return r.Find(id)
 }
